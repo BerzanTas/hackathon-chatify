@@ -1,0 +1,75 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project
+
+**hackathon-chatify** — a full-stack chat application built for the AI Herders Jam hackathon.
+
+## Structure
+
+- `backend/` — server-side code
+- `frontend/` — client-side code
+
+## Commands
+
+### Full stack (repo root)
+
+First-time setup: `cp .env.example .env` (defaults work for local dev; real deployments should replace the secrets).
+
+- `docker compose up` — start Postgres, Redis, RabbitMQ, MailHog, and the backend. Reads `.env` for configuration.
+- `docker compose up -d --build backend` — rebuild the backend image and relaunch it.
+- `docker compose down -v` — stop services and wipe named volumes (Postgres data, uploaded files, etc.).
+
+### Backend (`backend/`)
+
+- `mvn spring-boot:run` — run against infra from compose (expects Postgres on `localhost:5432`).
+- `mvn verify` — full build + unit + integration tests (Testcontainers, requires Docker).
+- `mvn package -DskipTests` — build the jar without tests.
+- `mvn compile` — quick compile check.
+
+### Endpoints (backend)
+
+- `http://localhost:8081/actuator/health` — liveness/readiness (host port; container is 8080)
+- `http://localhost:8025` — MailHog UI (inbox for dev emails)
+- `http://localhost:15672` — RabbitMQ management UI (`chatify` / `chatify_dev`)
+
+### Auth (M1)
+
+Public routes: `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`, `POST /auth/password/reset-request`, `POST /auth/password/reset-confirm`.
+Authenticated routes (Bearer JWT): `POST /auth/password/change`, `GET /auth/sessions`, `DELETE /auth/sessions/{id}`.
+Refresh token is an HttpOnly cookie (`chatify_refresh`) scoped to `/auth`. Access JWT is HS512, 15 min TTL. Refresh TTL slides 30 d on each use. Password reset tokens are one-shot, 1 h TTL, and the email is enqueued to RabbitMQ `email.outbound` → consumer sends via JavaMailSender → MailHog.
+
+### Rooms (M2)
+
+All routes authenticated. Rooms are a specialization of a unified `conversations` table — DMs will slot into the same structure in M3/M4.
+
+- `POST /rooms` — create (name 3–32 chars, `^[A-Za-z0-9][A-Za-z0-9._-]{2,31}$`, visibility PUBLIC or PRIVATE). Caller becomes OWNER.
+- `GET /rooms/public?q=&page=&size=` — public catalog with case-insensitive name/description search + member count.
+- `GET /rooms/{id}` — details. Private rooms hidden from non-members (404).
+- `PATCH /rooms/{id}` — owner-only: description, visibility.
+- `DELETE /rooms/{id}` — owner-only. Cascades: participants, bans, invitations (and later messages + attachments).
+- `POST /rooms/{id}/join` — public rooms: any authenticated user who isn't banned. Private rooms: consumes a pending invitation. Idempotent.
+- `POST /rooms/{id}/leave` — any member except the owner (owner must delete instead).
+- `GET /rooms/{id}/members` — list with roles.
+- `PUT /rooms/{id}/members/{userId}/role` — admin/owner can change roles. Admins may only demote other admins to member (cannot demote owner, cannot promote members). Owner has full authority.
+- `DELETE /rooms/{id}/members/{userId}` — admin/owner: atomic ban (drops participant + records `room_bans`). Owner cannot be banned.
+- `GET /rooms/{id}/bans` — admin/owner: list with `bannedBy` usernames.
+- `DELETE /rooms/{id}/bans/{userId}` — admin/owner: unban.
+- `POST /rooms/{id}/invitations` — any member can invite by username (private rooms only; public rooms 400).
+- `GET /rooms/{id}/invitations` — admin/owner: list pending.
+- `DELETE /rooms/{id}/invitations/{userId}` — admin/owner: cancel pending invitation.
+- `GET /users/me/rooms` — my memberships.
+- `GET /users/me/invitations` — invitations waiting for me.
+
+## Prompt History
+
+After **every prompt** that results in a change (file creation, code edit, configuration, etc.), append an entry to `PROMPT_HISTORY.md` following this format:
+
+```markdown
+### N. Short title
+**Prompt:** What the user asked.
+**Result:** What was created, changed, or decided.
+```
+
+Group entries under a `## Session: YYYY-MM-DD` heading. If the session heading already exists, append to it.
