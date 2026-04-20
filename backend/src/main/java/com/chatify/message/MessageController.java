@@ -47,8 +47,16 @@ public class MessageController {
     public ResponseEntity<List<MessageResponse>> history(@AuthenticationPrincipal AppUserPrincipal me,
                                                          @PathVariable UUID conversationId,
                                                          @RequestParam(required = false) UUID before,
+                                                         @RequestParam(required = false) UUID since,
                                                          @RequestParam(defaultValue = "50") int size) {
         require(me);
+        if (before != null && since != null) {
+            throw com.chatify.common.AppException.badRequest("CURSOR_CONFLICT",
+                    "Pass either `before` or `since`, not both");
+        }
+        if (since != null) {
+            return ResponseEntity.ok(messageService.loadSince(me, conversationId, since, size));
+        }
         return ResponseEntity.ok(messageService.loadHistory(me, conversationId, before, size));
     }
 

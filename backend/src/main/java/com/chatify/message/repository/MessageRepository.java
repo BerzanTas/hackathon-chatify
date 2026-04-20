@@ -62,6 +62,22 @@ public interface MessageRepository extends JpaRepository<Message, UUID> {
                           @Param("cursorCreatedAt") Instant cursorCreatedAt,
                           @Param("cursorId") UUID cursorId);
 
+    /**
+     * Forward-direction keyset: messages strictly newer than (sinceCreatedAt, sinceId),
+     * ordered oldest-to-newest. Used by WebSocket reconnect catch-up.
+     */
+    @Query("""
+            SELECT m FROM Message m
+            WHERE m.conversationId = :cid
+              AND (m.createdAt > :sinceCreatedAt
+                   OR (m.createdAt = :sinceCreatedAt AND m.id > :sinceId))
+            ORDER BY m.createdAt ASC, m.id ASC
+            """)
+    List<Message> findAfter(@Param("cid") UUID conversationId,
+                            @Param("sinceCreatedAt") Instant sinceCreatedAt,
+                            @Param("sinceId") UUID sinceId,
+                            Pageable pageable);
+
     /** Most recent non-deleted message. */
     @Query("""
             SELECT m FROM Message m

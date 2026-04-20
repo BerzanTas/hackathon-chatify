@@ -47,6 +47,7 @@ public class SecurityConfig {
                                 "/auth/password/reset-request",
                                 "/auth/password/reset-confirm").permitAll()
                         .requestMatchers("/actuator/health/**", "/actuator/info").permitAll()
+                        .requestMatchers("/ws/**").permitAll()
                         .anyRequest().authenticated()
                 )
                 .addFilterBefore(jwtFilter, UsernamePasswordAuthenticationFilter.class);

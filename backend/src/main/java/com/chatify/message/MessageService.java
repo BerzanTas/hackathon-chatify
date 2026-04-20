@@ -152,6 +152,24 @@ public class MessageService {
         return enrich(page);
     }
 
+    /**
+     * Reconnect catch-up: messages strictly newer than the given cursor,
+     * oldest-to-newest so the client can apply them in order.
+     */
+    @Transactional(readOnly = true)
+    public List<MessageResponse> loadSince(AppUserPrincipal me, UUID conversationId, UUID since, int size) {
+        conversationOrThrow(conversationId);
+        ensureParticipant(conversationId, me.id());
+        Message cursor = messageOrThrow(since);
+        if (!cursor.getConversationId().equals(conversationId)) {
+            throw AppException.badRequest("CURSOR_MISMATCH", "Cursor message is in a different conversation");
+        }
+        int capped = size <= 0 ? DEFAULT_PAGE_SIZE : Math.min(size, MAX_PAGE_SIZE);
+        List<Message> page = messageRepository.findAfter(
+                conversationId, cursor.getCreatedAt(), cursor.getId(), PageRequest.of(0, capped));
+        return enrich(page);
+    }
+
     @Transactional
     public MarkReadResponse markRead(AppUserPrincipal me, UUID conversationId, UUID messageId) {
         conversationOrThrow(conversationId);
