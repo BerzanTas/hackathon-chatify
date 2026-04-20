@@ -1,0 +1,62 @@
+# --- Secrets / environment ---
+# Keep real secrets out of git. Copy .env.example → .env before first run.
+.env
+.env.local
+.env.*.local
+
+# --- Hackathon specifics ---
+# Requirements doc is distributed separately.
+2026_04_18_AI_herders_jam_-_requirements_v3 1.docx
+
+# --- Build output ---
+**/target/
+**/build/
+**/out/
+*.class
+*.jar
+*.war
+
+# --- Maven wrapper (not used here) ---
+.mvn/wrapper/maven-wrapper.jar
+
+# --- Test reports ---
+**/surefire-reports/
+**/failsafe-reports/
+*.dump
+*.dumpstream
+
+# --- IDE ---
+.idea/
+.vscode/
+*.iml
+*.iws
+*.ipr
+.settings/
+.classpath
+.project
+.factorypath
+.apt_generated/
+HELP.md
+
+# --- Claude Code local state ---
+.claude/
+
+# --- OS ---
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Logs and temp ---
+*.log
+logs/
+tmp/
+*.swp
+*.swo
+*~
+*.pid
+
+# --- Node / frontend (placeholders for later milestones) ---
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
