@@ -1,6 +1,5 @@
 package com.chatify.presence;
 
-import com.chatify.conversation.repository.ConversationParticipantRepository;
 import com.chatify.presence.dto.PresenceEvent;
 import com.chatify.user.User;
 import com.chatify.user.UserRepository;
@@ -10,7 +9,7 @@ import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
-import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -27,14 +26,14 @@ public class PresenceBroadcaster {
 
     private final SimpMessagingTemplate template;
     private final UserRepository userRepository;
-    private final ConversationParticipantRepository participantRepository;
+    private final PresenceObservers observers;
 
     public PresenceBroadcaster(SimpMessagingTemplate template,
                                UserRepository userRepository,
-                               ConversationParticipantRepository participantRepository) {
+                               PresenceObservers observers) {
         this.template = template;
         this.userRepository = userRepository;
-        this.participantRepository = participantRepository;
+        this.observers = observers;
     }
 
     public void announce(UUID userId, PresenceState state) {
@@ -44,8 +43,8 @@ public class PresenceBroadcaster {
         // Observers are computed only to confirm there is someone who could
         // care; we publish to the per-subject topic regardless. (The topic
         // subscription is guarded by the same observer relationship.)
-        List<UUID> observers = participantRepository.findObserversOf(userId);
-        if (observers.isEmpty()) return;
+        Set<UUID> watchers = observers.findObserversOf(userId);
+        if (watchers.isEmpty()) return;
 
         PresenceEvent event = new PresenceEvent(userId, user.getUsername(), state, Instant.now());
         template.convertAndSend(TOPIC_PREFIX + userId, event);

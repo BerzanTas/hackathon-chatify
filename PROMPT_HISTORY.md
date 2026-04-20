@@ -66,3 +66,13 @@ It is automatically maintained by Claude Code — update it after every prompt t
 
 **Prompt:** Start implementing M5.
 **Result:** Added `V5__attachments.sql` and the `com.chatify.attachment` package: multipart `POST /conversations/{id}/messages` (text optional when files are present), Tika magic-byte MIME detection with a 3 MB image / 20 MB file ceiling, dated + hex-prefixed `/data/files/{yyyy}/{MM}/{uuid[:2]}/{uuid}` storage layout, streaming `GET /attachments/{id}` (Tomcat `sendfile`, RFC 5987 `Content-Disposition`, per-request participant recheck), and a `RoomDeletedEvent` + `AFTER_COMMIT` listener that unlinks blobs on room delete per §2.4.6. One bug fixed during verification: Hibernate's `@GeneratedValue` was overwriting the UUID I used to build the storage path — removed it from `Attachment` so DB id and FS filename agree. `mvn verify` → 17/17 IT in ~275 s; 13-point live smoke all green.
+
+### 13. M6 — presence (Redis-backed heartbeat + aggregator + per-subject topic)
+
+**Prompt:** Start implementing the M6 phase.
+**Result:** Added the `com.chatify.presence` package (`PresenceStore` over Redis hashes, `PresenceStompHandler` for `/app/presence.heartbeat`, `PresenceAggregator` on a 5 s fixed-delay schedule that drains `presence:dirty` and publishes diffs to `/topic/presence.{userId}`, `PresenceDisconnectListener` for session cleanup) and extended `StompAuthChannelInterceptor` to gate `SUBSCRIBE` on the presence topic by the observer relationship. Switched from `/user/queue/presence` to per-subject topics because `/user/` routing wasn't delivering in tests and the topic model is easier to authorize. `mvn verify` → 19/19 IT in ~325 s; live smoke on a clean compose rebuild shows all five containers healthy with no real errors.
+
+### 14. M7 — friendships & blocks (DM gating + presence observer extension)
+
+**Prompt:** Yes, proceed the M7 implementation phase.
+**Result:** Added `V6__friendships_and_blocks.sql` and the `com.chatify.friendship` package: `/friendships` (send / accept / remove / list accepted / pending / outgoing) with addressee-only accept and a 403 when either party is blocked, and `/blocks` (block atomically deletes any friendship row in either direction per §2.3.5; unblock does not restore). Wired the DM send guard in `MessageService` — PERSONAL conversations now require a mutual friendship and no block between the pair, and a new `PresenceObservers` component extends the presence observer set to include accepted friends. `mvn verify` → 21/21 IT in ~380 s; live end-to-end smoke (pre-friendship 403, request+accept, DM 201, block freezes DM + wipes friendship, unblock doesn't restore) all green.

@@ -98,6 +98,28 @@ STOMP over WebSocket, in-JVM `SimpleBroker`, fan-out only — messages are still
 - **Cleanup**: deleting a room captures all attachment paths before the conversation cascade, emits `RoomDeletedEvent`, and an `AFTER_COMMIT` listener unlinks the blobs (§2.4.6).
 - **Enrichment**: every `MessageResponse` now carries an `attachments[]` array; each entry has `id`, `originalFilename`, `mimeType`, `sizeBytes`, `image`, `comment`, `uploadedAt`, and a relative `downloadUrl`.
 
+### Presence (M6)
+
+Per-tab heartbeat over STOMP, Redis-backed store, a 5 s aggregator, broadcast over a per-subject topic. Observers are anyone sharing a conversation with the subject OR (M7) an accepted friend.
+
+- **Heartbeat**: clients send a STOMP SEND to `/app/presence.heartbeat` per tab, throttled to one per ~20 s. Server stamps the current time in Redis hash `presence:user:{userId}` keyed by STOMP session id; TTL on the key is bumped.
+- **Dirty set**: every heartbeat / disconnect adds `userId` to Redis set `presence:dirty`.
+- **Aggregator**: `@Scheduled(fixedDelayString="${app.presence.aggregator-interval}")` drains the dirty set, derives per-user state from tab timestamps (ONLINE if any tab is within `online-threshold`, AFK if all are stale, OFFLINE if no tabs), and publishes to `/topic/presence.{userId}` only when the state differs from the last published value (stored at `presence:state:{userId}`).
+- **Topic**: `/topic/presence.{subjectUserId}` carries `PresenceEvent{userId, username, state, at}`. `SUBSCRIBE` is gated by `PresenceObservers` — the observer must share a conversation with the subject or be an accepted friend, or be the subject themselves.
+- **Disconnect**: `SessionDisconnectEvent` removes the tab entry and marks the user dirty so the next tick flips state to AFK/OFFLINE as appropriate.
+
+### Friendships & Blocks (M7)
+
+- `POST /friendships` — send a friend request by username. Body `{username, message?}`. Self-request 400; duplicate pending 409; already-friends 409; blocked-either-way 403.
+- `POST /friendships/{userId}/accept` — only the addressee may accept (sender gets 403). Idempotent: accepting an already-accepted friendship returns the same row.
+- `DELETE /friendships/{userId}` — cancels a pending request (from either side) or unfriends an accepted pair. Row-level delete, no `deleted_at`.
+- `GET /friendships` — accepted friends only. `GET /friendships/pending` — incoming pending. `GET /friendships/outgoing` — requests I sent.
+- `POST /blocks/{userId}` — atomic: inserts `user_blocks(blocker, blocked)` AND deletes any `friendships` row in either direction (§2.3.5). Idempotent on re-block (returns existing row).
+- `DELETE /blocks/{userId}` — unblock. Does NOT restore the friendship; the pair must re-request to reconnect.
+- `GET /blocks` — my active blocks.
+- **DM send authorization**: before inserting a message in a `PERSONAL` conversation, `MessageService` checks (a) no `user_blocks` in either direction, (b) an accepted friendship exists. Either fails → 403. Read paths are unaffected; existing DM history remains visible to both parties after block/unfriend.
+- **Presence observers extended**: a user's accepted friends can observe their presence even if they share no conversation.
+
 ## Prompt History
 
 After **every prompt** that results in a change (file creation, code edit, configuration, etc.), append an entry to `PROMPT_HISTORY.md` following this format:

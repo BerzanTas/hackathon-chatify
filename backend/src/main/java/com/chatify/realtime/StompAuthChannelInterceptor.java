@@ -2,6 +2,7 @@ package com.chatify.realtime;
 
 import com.chatify.auth.security.JwtService;
 import com.chatify.conversation.repository.ConversationParticipantRepository;
+import com.chatify.presence.PresenceObservers;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtException;
 import org.slf4j.Logger;
@@ -33,11 +34,14 @@ public class StompAuthChannelInterceptor implements ChannelInterceptor {
 
     private final JwtService jwtService;
     private final ConversationParticipantRepository participantRepository;
+    private final PresenceObservers presenceObservers;
 
     public StompAuthChannelInterceptor(JwtService jwtService,
-                                       ConversationParticipantRepository participantRepository) {
+                                       ConversationParticipantRepository participantRepository,
+                                       PresenceObservers presenceObservers) {
         this.jwtService = jwtService;
         this.participantRepository = participantRepository;
+        this.presenceObservers = presenceObservers;
     }
 
     @Override
@@ -98,7 +102,7 @@ public class StompAuthChannelInterceptor implements ChannelInterceptor {
     }
 
     private boolean isObserverOf(UUID observerId, UUID subjectId) {
-        return participantRepository.findObserversOf(subjectId).contains(observerId);
+        return presenceObservers.isObserverOf(observerId, subjectId);
     }
 
     private UUID parseUuid(String destination, String prefix) {

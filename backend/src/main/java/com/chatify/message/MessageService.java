@@ -12,6 +12,7 @@ import com.chatify.conversation.entity.Conversation;
 import com.chatify.conversation.entity.ConversationParticipant;
 import com.chatify.conversation.repository.ConversationParticipantRepository;
 import com.chatify.conversation.repository.ConversationRepository;
+import com.chatify.friendship.FriendshipService;
 import com.chatify.message.dto.EditMessageRequest;
 import com.chatify.message.dto.MarkReadResponse;
 import com.chatify.message.dto.MessageResponse;
@@ -54,6 +55,7 @@ public class MessageService {
     private final ApplicationEventPublisher events;
     private final AttachmentService attachmentService;
     private final AttachmentRepository attachmentRepository;
+    private final FriendshipService friendshipService;
 
     public MessageService(MessageRepository messageRepository,
                           ConversationRepository conversationRepository,
@@ -61,7 +63,8 @@ public class MessageService {
                           UserRepository userRepository,
                           ApplicationEventPublisher events,
                           AttachmentService attachmentService,
-                          AttachmentRepository attachmentRepository) {
+                          AttachmentRepository attachmentRepository,
+                          FriendshipService friendshipService) {
         this.messageRepository = messageRepository;
         this.conversationRepository = conversationRepository;
         this.participantRepository = participantRepository;
@@ -69,6 +72,7 @@ public class MessageService {
         this.events = events;
         this.attachmentService = attachmentService;
         this.attachmentRepository = attachmentRepository;
+        this.friendshipService = friendshipService;
     }
 
     // -------- send / edit / delete --------
@@ -104,6 +108,9 @@ public class MessageService {
         }
         Conversation conversation = conversationOrThrow(conversationId);
         ensureParticipant(conversationId, me.id());
+        if (conversation.getType() == ConversationType.PERSONAL) {
+            ensureDmSendAllowed(conversationId, me.id());
+        }
 
         Message replyTarget = null;
         if (replyToId != null) {
@@ -360,6 +367,21 @@ public class MessageService {
     private void ensureParticipant(UUID conversationId, UUID userId) {
         if (!participantRepository.existsMembership(conversationId, userId)) {
             throw AppException.forbidden("NOT_MEMBER", "Not a member of this conversation");
+        }
+    }
+
+    private void ensureDmSendAllowed(UUID conversationId, UUID meId) {
+        UUID otherId = participantRepository.findByIdConversationId(conversationId).stream()
+                .map(ConversationParticipant::userId)
+                .filter(id -> !id.equals(meId))
+                .findFirst()
+                .orElse(null);
+        if (otherId == null) return; // defensive: one-sided DM shouldn't exist
+        if (friendshipService.isBlockedBetween(meId, otherId)) {
+            throw AppException.forbidden("BLOCKED", "Cannot send while a block is in place");
+        }
+        if (!friendshipService.areAcceptedFriends(meId, otherId)) {
+            throw AppException.forbidden("NOT_FRIENDS", "You must be friends to send a direct message");
         }
     }
 

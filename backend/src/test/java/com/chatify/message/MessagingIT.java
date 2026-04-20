@@ -203,6 +203,16 @@ class MessagingIT {
         mvc.perform(post("/dm/dmAlice").header("Authorization", "Bearer " + alice))
                 .andExpect(status().isBadRequest());
 
+        // M7: DM send now requires mutual friendship. Establish it first.
+        mvc.perform(post("/friendships")
+                        .header("Authorization", "Bearer " + alice)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of("username", "dmBob"))))
+                .andExpect(status().isCreated());
+        mvc.perform(post("/friendships/" + aliceId + "/accept")
+                        .header("Authorization", "Bearer " + bob))
+                .andExpect(status().isOk());
+
         // send a message
         MessageResponse msg = sendMessage(alice, dmId, "hi bob", null);
         assertThat(msg.senderId()).isEqualTo(aliceId);
