@@ -64,10 +64,11 @@ All routes authenticated. Rooms are a specialization of a unified `conversations
 
 ### Messaging (M3)
 
-Rooms and DMs are the same `conversations` table under the hood — messaging routes work for both. Sending over REST now; WebSocket broadcast arrives in M4.
+Rooms and DMs are the same `conversations` table under the hood — messaging routes work for both. Sending happens over REST; WebSocket fan-out (M4) broadcasts the result to subscribers.
 
-- `POST /conversations/{id}/messages` — send (≤3 KB UTF-8, optional `replyToId`). Member-only. Publishes a `MessageSentEvent` internally for M4's WebSocket fan-out.
+- `POST /conversations/{id}/messages` — send (≤3 KB UTF-8, optional `replyToId`). Member-only. After commit, publishes `WsMessageEnvelope{kind:CREATED, message}` on `/topic/conversation.{id}`.
 - `GET /conversations/{id}/messages?before=<messageId>&size=<n>` — infinite-scroll history via keyset pagination (newest first; `before` is a message id cursor, `size` ≤200, default 50). Member-only; non-members 403.
+- `GET /conversations/{id}/messages?since=<messageId>&size=<n>` — reconnect catch-up: messages strictly newer than the cursor, oldest-first so clients can append in order. Mutually exclusive with `before` (400 if both supplied).
 - `POST /conversations/{id}/read` — marks the conversation read up to `{messageId}` in the body, or the newest message if absent. Returns the updated `{lastReadMessageId, unreadCount}`.
 - `GET /conversations/{id}` — unified view: common fields + `room` details for rooms or `dm.otherUsername` for DMs. Private rooms return 404 to non-members.
 - `PATCH /messages/{id}` — edit (author only). Sets `edited_at`; response flips `edited:true`. Cannot edit a deleted message.
@@ -76,6 +77,17 @@ Rooms and DMs are the same `conversations` table under the hood — messaging ro
 - `GET /users/me/conversations` — list of my conversations (rooms + DMs) with `unreadCount`, role, and a `MessagePreview` of the latest message.
 
 Deleted messages appear in the history feed with `deleted:true` and `content:null` so clients can render a "[deleted]" placeholder in place. Reply-to targets that are soft-deleted surface as `replyTo:{deleted:true, snippet:null}`. The 3 KB ceiling is enforced at the service (UTF-8 byte count) and on the DB (`octet_length(content) <= 3072` CHECK).
+
+### WebSocket (M4)
+
+STOMP over WebSocket, in-JVM `SimpleBroker`, fan-out only — messages are still sent via REST.
+
+- **Endpoint**: `ws://.../ws` (with SockJS fallback). The handshake is open; auth happens on the STOMP `CONNECT` frame.
+- **Auth**: `CONNECT` must carry `Authorization: Bearer <jwt>`. The channel interceptor validates the token, binds a `StompPrincipal{userId, username}`, and rejects unauthenticated connects.
+- **Topic `/topic/conversation.{conversationId}`**: subscription gated by `conversation_participants`. Non-members get denied + disconnected. On message `CREATED`, `EDITED`, or `DELETED`, subscribers receive `WsMessageEnvelope{kind, message}` (the `message` is a full `MessageResponse`).
+- **Broadcast timing**: `WsMessageBroadcaster` is a `@TransactionalEventListener(AFTER_COMMIT)` on `MessageSentEvent`, so rolled-back transactions don't leak to subscribers.
+- **Limits**: 8 KB inbound message size, 512 KB send buffer, 10 s send time.
+- **Reconnect**: clients reconnect → `GET /conversations/{id}/messages?since=<lastSeenId>` to backfill anything missed while offline → resubscribe to the topic.
 
 ## Prompt History
 
