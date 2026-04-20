@@ -29,4 +29,7 @@ public interface AttachmentRepository extends JpaRepository<Attachment, UUID> {
             )
             """)
     List<String> findStoredPathsByConversationId(@Param("conversationId") UUID conversationId);
+
+    @Query("SELECT a.id FROM Attachment a WHERE a.id IN :ids")
+    List<UUID> findExistingIds(@Param("ids") Collection<UUID> ids);
 }

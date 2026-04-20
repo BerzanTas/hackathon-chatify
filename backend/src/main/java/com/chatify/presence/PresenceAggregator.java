@@ -1,5 +1,7 @@
 package com.chatify.presence;
 
+import com.chatify.common.metrics.ChatifyMetrics;
+import io.micrometer.core.instrument.Timer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -24,19 +26,22 @@ public class PresenceAggregator {
     private final PresenceStore store;
     private final PresenceBroadcaster broadcaster;
     private final PresenceProperties props;
+    private final Timer tickTimer;
 
     public PresenceAggregator(PresenceStore store,
                               PresenceBroadcaster broadcaster,
-                              PresenceProperties props) {
+                              PresenceProperties props,
+                              ChatifyMetrics metrics) {
         this.store = store;
         this.broadcaster = broadcaster;
         this.props = props;
+        this.tickTimer = metrics.presenceTickTimer();
     }
 
     @Scheduled(fixedDelayString = "${app.presence.aggregator-interval}")
     public void runTick() {
         try {
-            drainAndPublish();
+            tickTimer.record(this::drainAndPublish);
         } catch (Exception ex) {
             log.warn("Presence aggregator tick failed: {}", ex.getMessage());
         }

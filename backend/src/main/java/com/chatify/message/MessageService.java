@@ -19,8 +19,10 @@ import com.chatify.message.dto.MessageResponse;
 import com.chatify.message.dto.SendMessageRequest;
 import com.chatify.message.entity.Message;
 import com.chatify.message.repository.MessageRepository;
+import com.chatify.common.metrics.ChatifyMetrics;
 import com.chatify.user.User;
 import com.chatify.user.UserRepository;
+import io.micrometer.core.instrument.Counter;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -56,6 +58,9 @@ public class MessageService {
     private final AttachmentService attachmentService;
     private final AttachmentRepository attachmentRepository;
     private final FriendshipService friendshipService;
+    private final Counter createdCounter;
+    private final Counter editedCounter;
+    private final Counter deletedCounter;
 
     public MessageService(MessageRepository messageRepository,
                           ConversationRepository conversationRepository,
@@ -64,7 +69,8 @@ public class MessageService {
                           ApplicationEventPublisher events,
                           AttachmentService attachmentService,
                           AttachmentRepository attachmentRepository,
-                          FriendshipService friendshipService) {
+                          FriendshipService friendshipService,
+                          ChatifyMetrics metrics) {
         this.messageRepository = messageRepository;
         this.conversationRepository = conversationRepository;
         this.participantRepository = participantRepository;
@@ -73,6 +79,9 @@ public class MessageService {
         this.attachmentService = attachmentService;
         this.attachmentRepository = attachmentRepository;
         this.friendshipService = friendshipService;
+        this.createdCounter = metrics.messageCounter("created");
+        this.editedCounter = metrics.messageCounter("edited");
+        this.deletedCounter = metrics.messageCounter("deleted");
     }
 
     // -------- send / edit / delete --------
@@ -139,6 +148,7 @@ public class MessageService {
         }
 
         events.publishEvent(new MessageSentEvent(conversationId, msg.getId(), MessageSentEvent.Kind.CREATED));
+        createdCounter.increment();
         return enrich(List.of(msg)).get(0);
     }
 
@@ -156,6 +166,7 @@ public class MessageService {
         msg.setEditedAt(Instant.now());
         messageRepository.save(msg);
         events.publishEvent(new MessageSentEvent(msg.getConversationId(), msg.getId(), MessageSentEvent.Kind.EDITED));
+        editedCounter.increment();
         return enrich(List.of(msg)).get(0);
     }
 
@@ -181,6 +192,7 @@ public class MessageService {
         msg.setDeletedAt(Instant.now());
         messageRepository.save(msg);
         events.publishEvent(new MessageSentEvent(msg.getConversationId(), msg.getId(), MessageSentEvent.Kind.DELETED));
+        deletedCounter.increment();
     }
 
     // -------- history / read --------

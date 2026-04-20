@@ -61,7 +61,7 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,prometheus,metrics
   endpoint:
     health:
       probes:
@@ -70,6 +70,19 @@ management:
       group:
         readiness:
           include: readinessState,db
+    prometheus:
+      access: read_only
+  prometheus:
+    metrics:
+      export:
+        enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+        chatify.presence.tick: true
   info:
     env:
       enabled: true
@@ -112,3 +125,14 @@ app:
     online-threshold: PT60S
     tab-ttl: PT90S
     aggregator-interval: PT5S
+  rate-limit:
+    enabled: ${APP_RATE_LIMIT_ENABLED:true}
+    auth-ip-capacity: 20
+    auth-ip-window: PT1M
+    reset-ip-capacity: 5
+    reset-ip-window: PT1H
+    message-user-capacity: 30
+    message-user-window: PT10S
+  orphan-sweeper:
+    enabled: ${APP_ORPHAN_SWEEPER_ENABLED:true}
+    cron: "0 0 3 * * *"

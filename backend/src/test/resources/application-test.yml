@@ -15,6 +15,15 @@ app:
     aggregator-interval: PT1H
     online-threshold: PT30S
     tab-ttl: PT60S
+  rate-limit:
+    # Disabled in the default test profile so MockMvc-driven flows (which all
+    # look like the same loopback IP to the limiter) aren't throttled. Tests
+    # that exercise the limiter re-enable it via @TestPropertySource.
+    enabled: false
+  orphan-sweeper:
+    # Sweeper schedule only fires if the bean picks up its own @Scheduled; the
+    # property guards the runtime path so stray ticks can't surprise an IT.
+    enabled: false
 
 logging:
   level:

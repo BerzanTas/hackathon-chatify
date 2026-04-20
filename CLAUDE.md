@@ -120,6 +120,23 @@ Per-tab heartbeat over STOMP, Redis-backed store, a 5 s aggregator, broadcast ov
 - **DM send authorization**: before inserting a message in a `PERSONAL` conversation, `MessageService` checks (a) no `user_blocks` in either direction, (b) an accepted friendship exists. Either fails → 403. Read paths are unaffected; existing DM history remains visible to both parties after block/unfriend.
 - **Presence observers extended**: a user's accepted friends can observe their presence even if they share no conversation.
 
+### Hardening (M8)
+
+- **Rate limits (Bucket4j)**: servlet filter in the security chain after the JWT filter. Keys:
+  - `AUTH_IP` — `POST /auth/login` and `POST /auth/register`, keyed by client IP, default 20 / 1 min.
+  - `RESET_IP` — `POST /auth/password/reset-request`, keyed by IP, default 5 / 1 h.
+  - `MESSAGE_USER` — `POST /conversations/{id}/messages`, keyed by authenticated user id (falls back to IP if anonymous), default 30 / 10 s.
+  Buckets live in an in-memory `ConcurrentHashMap` (single-instance deployment). A denied request returns 429 with `Retry-After` seconds and `{code:"RATE_LIMITED"}`. Configurable via `app.rate-limit.*`; set `app.rate-limit.enabled=false` to disable.
+- **Orphan file sweeper**: `@Scheduled(cron="${app.orphan-sweeper.cron:0 0 3 * * *}")` walks `${APP_ATTACHMENT_STORAGE_PATH}`, collects UUID-named files, and for any UUID that no longer has a matching `attachments` row enqueues a `FileCleanupEvent{storedPath}` on the `files.cleanup` RabbitMQ queue. The `FileCleanupConsumer` `@RabbitListener` performs the `Files.deleteIfExists` and hands off to the `files.cleanup.dlq` on repeated failure. Disable via `app.orphan-sweeper.enabled=false`.
+- **Metrics** (`/actuator/prometheus`, exposed publicly):
+  - `chatify_messages_sent_total{kind}` — created/edited/deleted counters.
+  - `chatify_ws_connections` — gauge of distinct principals in `SimpUserRegistry`.
+  - `chatify_presence_tick_seconds` — timer around the aggregator drain loop (p50/p95/p99).
+  - `chatify_ratelimit_denied_total` — requests rejected with 429.
+  - `chatify_files_cleanup_{scheduled,deleted,failed}_total` — orphan sweeper activity.
+- **Load test**: `load/k6-chat.js` — 300 VUs across ~6 rooms sending 1 msg/s for 2 min. Run with `docker run --rm -i --network host grafana/k6 run - <load/k6-chat.js`. Thresholds: p95 send latency < 3 s, failure rate < 1 %.
+- **Graceful shutdown**: `server.shutdown=graceful` with a 30 s per-phase timeout (already in place from M0; re-validated here).
+
 ## Prompt History
 
 After **every prompt** that results in a change (file creation, code edit, configuration, etc.), append an entry to `PROMPT_HISTORY.md` following this format:
