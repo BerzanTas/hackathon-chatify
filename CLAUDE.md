@@ -62,6 +62,21 @@ All routes authenticated. Rooms are a specialization of a unified `conversations
 - `GET /users/me/rooms` — my memberships.
 - `GET /users/me/invitations` — invitations waiting for me.
 
+### Messaging (M3)
+
+Rooms and DMs are the same `conversations` table under the hood — messaging routes work for both. Sending over REST now; WebSocket broadcast arrives in M4.
+
+- `POST /conversations/{id}/messages` — send (≤3 KB UTF-8, optional `replyToId`). Member-only. Publishes a `MessageSentEvent` internally for M4's WebSocket fan-out.
+- `GET /conversations/{id}/messages?before=<messageId>&size=<n>` — infinite-scroll history via keyset pagination (newest first; `before` is a message id cursor, `size` ≤200, default 50). Member-only; non-members 403.
+- `POST /conversations/{id}/read` — marks the conversation read up to `{messageId}` in the body, or the newest message if absent. Returns the updated `{lastReadMessageId, unreadCount}`.
+- `GET /conversations/{id}` — unified view: common fields + `room` details for rooms or `dm.otherUsername` for DMs. Private rooms return 404 to non-members.
+- `PATCH /messages/{id}` — edit (author only). Sets `edited_at`; response flips `edited:true`. Cannot edit a deleted message.
+- `DELETE /messages/{id}` — soft-delete. Author always allowed. In rooms, admins/owner can delete others' messages. In DMs, only the author (no admins).
+- `POST /dm/{username}` — resolve-or-create the DM with that user; canonical `(user_low_id < user_high_id)` lookup in `personal_dm_pairs` makes the call idempotent and symmetric across both parties. 400 on self-DM, 404 on unknown user.
+- `GET /users/me/conversations` — list of my conversations (rooms + DMs) with `unreadCount`, role, and a `MessagePreview` of the latest message.
+
+Deleted messages appear in the history feed with `deleted:true` and `content:null` so clients can render a "[deleted]" placeholder in place. Reply-to targets that are soft-deleted surface as `replyTo:{deleted:true, snippet:null}`. The 3 KB ceiling is enforced at the service (UTF-8 byte count) and on the DB (`octet_length(content) <= 3072` CHECK).
+
 ## Prompt History
 
 After **every prompt** that results in a change (file creation, code edit, configuration, etc.), append an entry to `PROMPT_HISTORY.md` following this format:

@@ -137,3 +137,42 @@ Live verification after a clean `docker compose down -v && docker compose up -d 
 - All 5 containers healthy.
 
 M2 complete and verified.
+
+### 10. M3 — messaging REST (rooms + DMs, keyset pagination, unread tracking)
+
+**Prompt:** Start the M3 phase implementation.
+**Result:** Implemented the messaging slice over the unified conversation model.
+
+Schema (`V4__messages_and_dm_pairs.sql`):
+- `messages(id, conversation_id FK CASCADE, sender_id FK SET NULL, content TEXT CHECK(octet_length(content) <= 3072), reply_to_id FK SET NULL, created_at, edited_at, deleted_at)` — soft-deleted by default so reply-to chains stay intact; sender_id nullable so future hard-deletes render as "[deleted user]".
+- `(conversation_id, created_at DESC, id DESC)` index powers infinite scroll.
+- `personal_dm_pairs(user_low_id, user_high_id, conversation_id UNIQUE, CHECK(user_low_id < user_high_id))` canonicalizes 1:1 DMs.
+- Retrofitted `conversation_participants.last_read_message_id → messages.id ON DELETE SET NULL` now that `messages` exists.
+
+Domain (new `com.chatify.message`, extended `com.chatify.conversation`):
+- `Message` entity + `MessageRepository` with two JPQL pagination variants (`findNewest` and `findBefore`) and two unread counters (`countUnreadTotal` and `countUnreadAfter`) — split because Postgres cannot infer the type of `:param IS NULL` bind values when nothing else constrains them.
+- `PersonalDmPair` + `PersonalDmPairId` (composite PK); canonical pair ordering uses `UUID.toString().compareTo` to match Postgres byte-wise UUID ordering — Java's `UUID.compareTo` treats most/least significant bits as signed longs and disagrees with Postgres for UUIDs whose MSB has the top bit set (CHECK `(user_low_id < user_high_id)` would reject those inserts).
+- `MessageService`: send/edit/delete with author + admin guards; 3 KB UTF-8 byte validation pre-persist; reply-to linkage with cross-conversation rejection; DM path disallows admin-delete (`§2.5.1` — personal chats have no admins); enrichment batch-loads replies + users + usernames, degrades soft-deleted senders and replies to placeholders.
+- `ConversationService`: DM resolve-or-create in a `REQUIRES_NEW` transaction so a concurrent unique-constraint violation can be caught and the existing row looked up without rolling back the caller; unified `ConversationView` renders differently per type; `listMyConversations` returns `ConversationSummary` entries with preview and unread count, sorted by last activity.
+- `MessageSentEvent` (`CREATED` / `EDITED` / `DELETED`) published via `ApplicationEventPublisher` — M4's WebSocket fan-out will subscribe, no refactor needed.
+
+API: `POST` + `GET /conversations/{id}/messages`, `POST /conversations/{id}/read`, `GET /conversations/{id}`, `PATCH` + `DELETE /messages/{id}`, `POST /dm/{username}`, `GET /users/me/conversations`.
+
+Tests (`MessagingIT`, Testcontainers Postgres + RabbitMQ + `@MockBean JavaMailSender`):
+- `roomMessagingWithPaginationEditDeleteReplyAndUnread` — seeds 75 messages, walks two pages via keyset cursor, edits own / non-author-403, admin-delete by room owner, reply-to snippet, reply to a soft-deleted message flags `replyTo.deleted:true`, deleted messages surface with `deleted:true/content:null` in feed, 3 KB over-limit rejected, mark-read clears unread, new message restores unread.
+- `dmLazyCreationAndAuthorDeleteOnly` — DM created once and returned from both sides, self-DM 400, non-author cannot delete DM message, author can, `/users/me/conversations` lists the DM.
+- `nonMemberCannotReadOrSend` — 404 on view, 403 on send, 403 on history for non-member of a private room.
+
+`mvn verify` → 9/9 IT green across auth + rooms + messaging in ~175 s.
+
+Live verification after `docker compose down -v && docker compose up -d --build backend`:
+- 20+ curl checks over all endpoints all PASS; the one "fail" in the smoke script was a bash-grep false positive (counting `"id":` occurrences also hits nested `replyTo.id` in the JSON).
+- `flyway_schema_history` has V1–V4 all `success=t`; 11 tables present.
+- Backend log scan for `error|warn|exception|failed` → empty.
+- All 5 containers healthy.
+
+Two bugs fixed during the IT run and retained here as lessons:
+- `PersonalDmPairId.ordered()` now sorts by canonical UUID string, not Java's signed `compareTo`, to agree with Postgres.
+- `MessageService.enrich()` guards `replies.get(...)` against null reply-to ids (`Map.of()` throws NPE on null keys).
+
+M3 complete and verified.
