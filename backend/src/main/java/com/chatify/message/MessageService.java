@@ -1,5 +1,9 @@
 package com.chatify.message;
 
+import com.chatify.attachment.AttachmentService;
+import com.chatify.attachment.dto.AttachmentResponse;
+import com.chatify.attachment.entity.Attachment;
+import com.chatify.attachment.repository.AttachmentRepository;
 import com.chatify.auth.security.AppUserPrincipal;
 import com.chatify.common.AppException;
 import com.chatify.conversation.ConversationType;
@@ -21,6 +25,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -47,30 +52,62 @@ public class MessageService {
     private final ConversationParticipantRepository participantRepository;
     private final UserRepository userRepository;
     private final ApplicationEventPublisher events;
+    private final AttachmentService attachmentService;
+    private final AttachmentRepository attachmentRepository;
 
     public MessageService(MessageRepository messageRepository,
                           ConversationRepository conversationRepository,
                           ConversationParticipantRepository participantRepository,
                           UserRepository userRepository,
-                          ApplicationEventPublisher events) {
+                          ApplicationEventPublisher events,
+                          AttachmentService attachmentService,
+                          AttachmentRepository attachmentRepository) {
         this.messageRepository = messageRepository;
         this.conversationRepository = conversationRepository;
         this.participantRepository = participantRepository;
         this.userRepository = userRepository;
         this.events = events;
+        this.attachmentService = attachmentService;
+        this.attachmentRepository = attachmentRepository;
     }
 
     // -------- send / edit / delete --------
 
     @Transactional
     public MessageResponse sendMessage(AppUserPrincipal me, UUID conversationId, SendMessageRequest req) {
-        validateContent(req.content());
+        return persistMessage(me, conversationId, req.content(), req.replyToId(), List.of(), null);
+    }
+
+    @Transactional
+    public MessageResponse sendMessageWithAttachments(AppUserPrincipal me,
+                                                      UUID conversationId,
+                                                      String content,
+                                                      UUID replyToId,
+                                                      List<MultipartFile> files,
+                                                      String comment) {
+        if (files == null || files.isEmpty()) {
+            throw AppException.badRequest("NO_FILES", "At least one file is required for multipart send");
+        }
+        return persistMessage(me, conversationId, content, replyToId, files, comment);
+    }
+
+    private MessageResponse persistMessage(AppUserPrincipal me,
+                                           UUID conversationId,
+                                           String content,
+                                           UUID replyToId,
+                                           List<MultipartFile> files,
+                                           String comment) {
+        boolean hasFiles = !files.isEmpty();
+        String normalized = content == null ? "" : content;
+        if (!hasFiles || !normalized.isBlank()) {
+            validateContent(normalized);
+        }
         Conversation conversation = conversationOrThrow(conversationId);
         ensureParticipant(conversationId, me.id());
 
         Message replyTarget = null;
-        if (req.replyToId() != null) {
-            replyTarget = messageRepository.findById(req.replyToId())
+        if (replyToId != null) {
+            replyTarget = messageRepository.findById(replyToId)
                     .orElseThrow(() -> AppException.badRequest("REPLY_NOT_FOUND", "Reply target not found"));
             if (!replyTarget.getConversationId().equals(conversationId)) {
                 throw AppException.badRequest("REPLY_CROSS_CONVERSATION",
@@ -81,11 +118,19 @@ public class MessageService {
         Message msg = Message.builder()
                 .conversationId(conversationId)
                 .senderId(me.id())
-                .content(req.content())
+                .content(normalized)
                 .replyToId(replyTarget == null ? null : replyTarget.getId())
                 .createdAt(Instant.now())
                 .build();
         msg = messageRepository.save(msg);
+
+        if (hasFiles) {
+            for (MultipartFile file : files) {
+                Attachment att = attachmentService.storeForMessage(file, msg.getId(), comment);
+                attachmentRepository.save(att);
+            }
+        }
+
         events.publishEvent(new MessageSentEvent(conversationId, msg.getId(), MessageSentEvent.Kind.CREATED));
         return enrich(List.of(msg)).get(0);
     }
@@ -240,17 +285,26 @@ public class MessageService {
                 userRepository.findAllById(senderIds).stream()
                         .collect(Collectors.toMap(User::getId, u -> u));
 
+        Set<UUID> messageIds = messages.stream().map(Message::getId).collect(Collectors.toSet());
+        Map<UUID, List<AttachmentResponse>> attachmentsByMsg = attachmentService.toResponsesByMessageId(messageIds);
+
         return messages.stream()
-                .map(m -> toResponse(m, m.getReplyToId() == null ? null : replies.get(m.getReplyToId()), users))
+                .map(m -> toResponse(
+                        m,
+                        m.getReplyToId() == null ? null : replies.get(m.getReplyToId()),
+                        users,
+                        attachmentsByMsg.getOrDefault(m.getId(), List.of())))
                 .toList();
     }
 
-    private MessageResponse toResponse(Message m, Message reply, Map<UUID, User> users) {
+    private MessageResponse toResponse(Message m,
+                                       Message reply,
+                                       Map<UUID, User> users,
+                                       List<AttachmentResponse> attachments) {
         boolean deleted = m.getDeletedAt() != null;
         MessageResponse.ReplyTo replyTo = null;
         if (m.getReplyToId() != null) {
             if (reply == null) {
-                // target hard-deleted (account wipe); FK set null normally prevents this but be safe
                 replyTo = new MessageResponse.ReplyTo(m.getReplyToId(), null, "[deleted user]", null, true);
             } else {
                 boolean replyDeleted = reply.getDeletedAt() != null;
@@ -272,7 +326,8 @@ public class MessageService {
                 deleted,
                 m.getCreatedAt(),
                 m.getEditedAt(),
-                replyTo);
+                replyTo,
+                attachments);
     }
 
     public Map<UUID, MessageResponse> enrichById(Collection<Message> messages) {

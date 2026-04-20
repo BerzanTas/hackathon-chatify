@@ -8,6 +8,7 @@ import com.chatify.message.dto.MessageResponse;
 import com.chatify.message.dto.SendMessageRequest;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -19,6 +20,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
 import java.util.Map;
@@ -34,13 +36,25 @@ public class MessageController {
         this.messageService = messageService;
     }
 
-    @PostMapping("/conversations/{conversationId}/messages")
+    @PostMapping(path = "/conversations/{conversationId}/messages", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<MessageResponse> send(@AuthenticationPrincipal AppUserPrincipal me,
                                                 @PathVariable UUID conversationId,
                                                 @Valid @RequestBody SendMessageRequest req) {
         require(me);
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(messageService.sendMessage(me, conversationId, req));
+    }
+
+    @PostMapping(path = "/conversations/{conversationId}/messages", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<MessageResponse> sendWithAttachments(@AuthenticationPrincipal AppUserPrincipal me,
+                                                               @PathVariable UUID conversationId,
+                                                               @RequestParam(required = false) String content,
+                                                               @RequestParam(required = false) UUID replyToId,
+                                                               @RequestParam(required = false) String comment,
+                                                               @RequestParam("file") List<MultipartFile> files) {
+        require(me);
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(messageService.sendMessageWithAttachments(me, conversationId, content, replyToId, files, comment));
     }
 
     @GetMapping("/conversations/{conversationId}/messages")

@@ -1,6 +1,9 @@
 package com.chatify.message.dto;
 
+import com.chatify.attachment.dto.AttachmentResponse;
+
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 public record MessageResponse(
@@ -13,7 +16,8 @@ public record MessageResponse(
         boolean deleted,
         Instant createdAt,
         Instant editedAt,
-        ReplyTo replyTo
+        ReplyTo replyTo,
+        List<AttachmentResponse> attachments
 ) {
     public record ReplyTo(
             UUID id,
