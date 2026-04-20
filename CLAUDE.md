@@ -89,6 +89,15 @@ STOMP over WebSocket, in-JVM `SimpleBroker`, fan-out only — messages are still
 - **Limits**: 8 KB inbound message size, 512 KB send buffer, 10 s send time.
 - **Reconnect**: clients reconnect → `GET /conversations/{id}/messages?since=<lastSeenId>` to backfill anything missed while offline → resubscribe to the topic.
 
+### Attachments (M5)
+
+- **Upload**: `POST /conversations/{id}/messages` with `Content-Type: multipart/form-data`. Parts: `content` (optional if a `file` is present), `replyToId` (optional), `comment` (optional, applied to every file in the request), `file` (one or more). The JSON variant of the same route still works for text-only sends. Member-only.
+- **Download**: `GET /attachments/{id}`. Streams via `FileSystemResource` + Tomcat `sendfile`; every request re-checks `conversation_participants` so banned/removed users lose access instantly (403). Unknown id → 404. Response carries the original filename in an RFC 5987 `Content-Disposition: attachment; filename*=UTF-8''...` header.
+- **Validation**: MIME type is detected from the bytes via Apache Tika (client-supplied `Content-Type` is ignored for routing decisions). Images get a 3 MB cap; all other files are 20 MB. Spring's multipart resolver rejects oversize requests up front (`max-file-size=20MB`, `max-request-size=24MB`, spill threshold 1 MB).
+- **Storage**: local FS at `${APP_ATTACHMENT_STORAGE_PATH:/data/files}/{yyyy}/{MM}/{uuid[:2]}/{uuid}` — bucketed by upload date + hex prefix to avoid million-files-in-one-dir. Filename on disk is the attachment UUID; the original name lives only in the DB.
+- **Cleanup**: deleting a room captures all attachment paths before the conversation cascade, emits `RoomDeletedEvent`, and an `AFTER_COMMIT` listener unlinks the blobs (§2.4.6).
+- **Enrichment**: every `MessageResponse` now carries an `attachments[]` array; each entry has `id`, `originalFilename`, `mimeType`, `sizeBytes`, `image`, `comment`, `uploadedAt`, and a relative `downloadUrl`.
+
 ## Prompt History
 
 After **every prompt** that results in a change (file creation, code edit, configuration, etc.), append an entry to `PROMPT_HISTORY.md` following this format:

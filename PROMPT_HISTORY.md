@@ -61,3 +61,8 @@ It is automatically maintained by Claude Code — update it after every prompt t
 
 **Prompt:** Start implementing M4 phase.
 **Result:** Added `com.chatify.realtime` (STOMP `/ws` endpoint, `SimpleBroker` on `/topic/**` + `/user/**`, `StompAuthChannelInterceptor` that authenticates CONNECT via JWT and gates SUBSCRIBE to `/topic/conversation.{id}` by participant membership, and a `WsMessageBroadcaster` `@TransactionalEventListener(AFTER_COMMIT)` that publishes `WsMessageEnvelope{kind, message}` on CREATE/EDIT/DELETE). Extended history with `?since={messageId}` for reconnect catch-up (oldest-first; mutually exclusive with `before`). `WebSocketIT` (3 tests, real port + `WebSocketStompClient`) plus `mvn verify` → 12/12 IT in ~205 s; 9-point live smoke all green with the broker starting cleanly and `/ws` handshake endpoint live.
+
+### 12. M5 — attachments (multipart upload, Tika detection, streamed download, room-delete cleanup)
+
+**Prompt:** Start implementing M5.
+**Result:** Added `V5__attachments.sql` and the `com.chatify.attachment` package: multipart `POST /conversations/{id}/messages` (text optional when files are present), Tika magic-byte MIME detection with a 3 MB image / 20 MB file ceiling, dated + hex-prefixed `/data/files/{yyyy}/{MM}/{uuid[:2]}/{uuid}` storage layout, streaming `GET /attachments/{id}` (Tomcat `sendfile`, RFC 5987 `Content-Disposition`, per-request participant recheck), and a `RoomDeletedEvent` + `AFTER_COMMIT` listener that unlinks blobs on room delete per §2.4.6. One bug fixed during verification: Hibernate's `@GeneratedValue` was overwriting the UUID I used to build the storage path — removed it from `Attachment` so DB id and FS filename agree. `mvn verify` → 17/17 IT in ~275 s; 13-point live smoke all green.
