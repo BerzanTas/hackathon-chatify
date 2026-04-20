@@ -25,4 +25,19 @@ public interface ConversationParticipantRepository
 
     @Query("SELECT COUNT(p) > 0 FROM ConversationParticipant p WHERE p.id.conversationId = :conversationId AND p.id.userId = :userId")
     boolean existsMembership(@Param("conversationId") UUID conversationId, @Param("userId") UUID userId);
+
+    /**
+     * Returns the distinct set of user ids that share at least one conversation
+     * with the given user. Used to compute presence fan-out targets — anyone
+     * the user could plausibly see (room members, DM counterparty) needs to
+     * observe their state changes.
+     */
+    @Query("""
+            SELECT DISTINCT p2.id.userId
+            FROM ConversationParticipant p1, ConversationParticipant p2
+            WHERE p1.id.conversationId = p2.id.conversationId
+              AND p1.id.userId = :userId
+              AND p2.id.userId <> :userId
+            """)
+    List<UUID> findObserversOf(@Param("userId") UUID userId);
 }

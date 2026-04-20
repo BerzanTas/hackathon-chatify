@@ -29,6 +29,10 @@ spring:
     port: ${SPRING_RABBITMQ_PORT:5672}
     username: ${SPRING_RABBITMQ_USERNAME:chatify}
     password: ${SPRING_RABBITMQ_PASSWORD:chatify_dev}
+  data:
+    redis:
+      host: ${SPRING_DATA_REDIS_HOST:localhost}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
   mail:
     host: ${SPRING_MAIL_HOST:localhost}
     port: ${SPRING_MAIL_PORT:1025}
@@ -104,3 +108,7 @@ app:
     storage-path: ${APP_ATTACHMENT_STORAGE_PATH:/data/files}
     max-image-bytes: 3145728
     max-file-bytes: 20971520
+  presence:
+    online-threshold: PT60S
+    tab-ttl: PT90S
+    aggregator-interval: PT5S

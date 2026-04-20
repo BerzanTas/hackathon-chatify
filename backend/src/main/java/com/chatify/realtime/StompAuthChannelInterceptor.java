@@ -29,6 +29,7 @@ public class StompAuthChannelInterceptor implements ChannelInterceptor {
     private static final Logger log = LoggerFactory.getLogger(StompAuthChannelInterceptor.class);
     private static final String BEARER = "Bearer ";
     private static final String CONVERSATION_TOPIC_PREFIX = "/topic/conversation.";
+    private static final String PRESENCE_TOPIC_PREFIX = "/topic/presence.";
 
     private final JwtService jwtService;
     private final ConversationParticipantRepository participantRepository;
@@ -74,19 +75,37 @@ public class StompAuthChannelInterceptor implements ChannelInterceptor {
     private void authorizeSubscribe(StompHeaderAccessor accessor) {
         String destination = accessor.getDestination();
         if (destination == null) return;
-        if (!destination.startsWith(CONVERSATION_TOPIC_PREFIX)) return;
 
-        StompPrincipal principal = principalOf(accessor);
-        UUID conversationId;
-        try {
-            conversationId = UUID.fromString(destination.substring(CONVERSATION_TOPIC_PREFIX.length()));
-        } catch (IllegalArgumentException ex) {
-            throw new MessagingException("Invalid conversation id in subscription: " + destination);
+        if (destination.startsWith(CONVERSATION_TOPIC_PREFIX)) {
+            StompPrincipal principal = principalOf(accessor);
+            UUID conversationId = parseUuid(destination, CONVERSATION_TOPIC_PREFIX);
+            if (!participantRepository.existsMembership(conversationId, principal.userId())) {
+                log.debug("SUBSCRIBE denied for user={} on {}", principal.username(), destination);
+                throw new MessagingException("Not a member of this conversation");
+            }
+            return;
         }
 
-        if (!participantRepository.existsMembership(conversationId, principal.userId())) {
-            log.debug("SUBSCRIBE denied for user={} on {}", principal.username(), destination);
-            throw new MessagingException("Not a member of this conversation");
+        if (destination.startsWith(PRESENCE_TOPIC_PREFIX)) {
+            StompPrincipal principal = principalOf(accessor);
+            UUID subjectId = parseUuid(destination, PRESENCE_TOPIC_PREFIX);
+            if (subjectId.equals(principal.userId())) return; // always allowed to see self
+            if (!isObserverOf(principal.userId(), subjectId)) {
+                log.debug("Presence SUBSCRIBE denied user={} subject={}", principal.username(), subjectId);
+                throw new MessagingException("Not authorized to observe this user's presence");
+            }
+        }
+    }
+
+    private boolean isObserverOf(UUID observerId, UUID subjectId) {
+        return participantRepository.findObserversOf(subjectId).contains(observerId);
+    }
+
+    private UUID parseUuid(String destination, String prefix) {
+        try {
+            return UUID.fromString(destination.substring(prefix.length()));
+        } catch (IllegalArgumentException ex) {
+            throw new MessagingException("Invalid UUID in subscription: " + destination);
         }
     }
 

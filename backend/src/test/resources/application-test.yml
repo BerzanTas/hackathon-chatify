@@ -2,10 +2,19 @@ management:
   health:
     mail:
       enabled: false
+    redis:
+      enabled: false
 
 app:
   refresh-token:
     ttl: PT30M
+  presence:
+    # Scheduled tick effectively off for non-presence tests; PresenceIT drives
+    # ticks manually via aggregator.drainAndPublish(). Threshold is generous so
+    # a recent heartbeat reads as ONLINE even with second-precision timestamps.
+    aggregator-interval: PT1H
+    online-threshold: PT30S
+    tab-ttl: PT60S
 
 logging:
   level:
