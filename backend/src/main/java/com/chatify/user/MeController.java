@@ -2,6 +2,8 @@ package com.chatify.user;
 
 import com.chatify.auth.security.AppUserPrincipal;
 import com.chatify.common.AppException;
+import com.chatify.conversation.ConversationService;
+import com.chatify.conversation.dto.ConversationSummary;
 import com.chatify.room.RoomService;
 import com.chatify.room.dto.InvitationResponse;
 import com.chatify.room.dto.RoomResponse;
@@ -18,9 +20,11 @@ import java.util.List;
 public class MeController {
 
     private final RoomService roomService;
+    private final ConversationService conversationService;
 
-    public MeController(RoomService roomService) {
+    public MeController(RoomService roomService, ConversationService conversationService) {
         this.roomService = roomService;
+        this.conversationService = conversationService;
     }
 
     @GetMapping("/rooms")
@@ -33,6 +37,12 @@ public class MeController {
     public ResponseEntity<List<InvitationResponse>> invitations(@AuthenticationPrincipal AppUserPrincipal me) {
         require(me);
         return ResponseEntity.ok(roomService.listMyInvitations(me));
+    }
+
+    @GetMapping("/conversations")
+    public ResponseEntity<List<ConversationSummary>> conversations(@AuthenticationPrincipal AppUserPrincipal me) {
+        require(me);
+        return ResponseEntity.ok(conversationService.listMyConversations(me));
     }
 
     private void require(AppUserPrincipal me) {
