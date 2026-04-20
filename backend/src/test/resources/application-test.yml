@@ -1,0 +1,13 @@
+management:
+  health:
+    mail:
+      enabled: false
+
+app:
+  refresh-token:
+    ttl: PT30M
+
+logging:
+  level:
+    org.hibernate.SQL: WARN
+    org.springframework.amqp: WARN
