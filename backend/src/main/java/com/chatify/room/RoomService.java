@@ -152,7 +152,9 @@ public class RoomService {
     public List<RoomCatalogEntry> publicCatalog(String query, int page, int size) {
         Pageable pageable = PageRequest.of(Math.max(page, 0), clampSize(size));
         String q = query == null || query.isBlank() ? null : query.trim();
-        return roomRepository.findPublicCatalog(q, pageable);
+        return q == null
+                ? roomRepository.findPublicCatalog(pageable)
+                : roomRepository.searchPublicCatalog(q, pageable);
     }
 
     @Transactional(readOnly = true)
