@@ -40,4 +40,8 @@ public interface ConversationParticipantRepository
               AND p2.id.userId <> :userId
             """)
     List<UUID> findObserversOf(@Param("userId") UUID userId);
+
+    @Query("SELECT p.id.conversationId FROM ConversationParticipant p "
+            + "WHERE p.id.userId = :userId AND p.role = com.chatify.conversation.ParticipantRole.OWNER")
+    List<UUID> findOwnedConversationIdsByUserId(@Param("userId") UUID userId);
 }

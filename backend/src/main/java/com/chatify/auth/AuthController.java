@@ -9,13 +9,10 @@ import com.chatify.auth.dto.PasswordResetRequestDto;
 import com.chatify.auth.dto.RegisterRequest;
 import com.chatify.auth.security.AppUserPrincipal;
 import com.chatify.common.AppException;
-import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -29,17 +26,14 @@ public class AuthController {
 
     private final AuthService authService;
     private final PasswordResetService passwordResetService;
-    private final String refreshCookieName;
-    private final boolean refreshCookieSecure;
+    private final AuthCookies authCookies;
 
     public AuthController(AuthService authService,
                           PasswordResetService passwordResetService,
-                          @Value("${app.refresh-token.cookie-name:chatify_refresh}") String refreshCookieName,
-                          @Value("${app.refresh-token.cookie-secure:false}") boolean refreshCookieSecure) {
+                          AuthCookies authCookies) {
         this.authService = authService;
         this.passwordResetService = passwordResetService;
-        this.refreshCookieName = refreshCookieName;
-        this.refreshCookieSecure = refreshCookieSecure;
+        this.authCookies = authCookies;
     }
 
     @PostMapping("/register")
@@ -47,7 +41,7 @@ public class AuthController {
                                                  HttpServletRequest http,
                                                  HttpServletResponse response) {
         AuthResult result = authService.register(req, http.getHeader(HttpHeaders.USER_AGENT), clientIp(http));
-        setRefreshCookie(response, result);
+        authCookies.setRefreshCookie(response, result.refreshToken(), result.refreshTtl());
         return ResponseEntity.ok(result.response());
     }
 
@@ -56,23 +50,23 @@ public class AuthController {
                                               HttpServletRequest http,
                                               HttpServletResponse response) {
         AuthResult result = authService.login(req, http.getHeader(HttpHeaders.USER_AGENT), clientIp(http));
-        setRefreshCookie(response, result);
+        authCookies.setRefreshCookie(response, result.refreshToken(), result.refreshTtl());
         return ResponseEntity.ok(result.response());
     }
 
     @PostMapping("/refresh")
     public ResponseEntity<AuthResponse> refresh(HttpServletRequest http, HttpServletResponse response) {
-        String rawToken = readRefreshCookie(http);
+        String rawToken = authCookies.readRefreshCookie(http);
         AuthResult result = authService.refresh(rawToken, http.getHeader(HttpHeaders.USER_AGENT), clientIp(http));
-        setRefreshCookie(response, result);
+        authCookies.setRefreshCookie(response, result.refreshToken(), result.refreshTtl());
         return ResponseEntity.ok(result.response());
     }
 
     @PostMapping("/logout")
     public ResponseEntity<Void> logout(HttpServletRequest http, HttpServletResponse response) {
-        String rawToken = readRefreshCookie(http);
+        String rawToken = authCookies.readRefreshCookie(http);
         authService.logout(rawToken);
-        clearRefreshCookie(response);
+        authCookies.clearRefreshCookie(response);
         return ResponseEntity.noContent().build();
     }
 
@@ -96,37 +90,6 @@ public class AuthController {
     public ResponseEntity<Void> resetConfirm(@Valid @RequestBody PasswordResetConfirmRequest req) {
         passwordResetService.confirmReset(req);
         return ResponseEntity.noContent().build();
-    }
-
-    private void setRefreshCookie(HttpServletResponse response, AuthResult result) {
-        ResponseCookie cookie = ResponseCookie.from(refreshCookieName, result.refreshToken())
-                .httpOnly(true)
-                .secure(refreshCookieSecure)
-                .sameSite("Lax")
-                .path("/auth")
-                .maxAge(result.refreshTtl())
-                .build();
-        response.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
-    }
-
-    private void clearRefreshCookie(HttpServletResponse response) {
-        ResponseCookie cookie = ResponseCookie.from(refreshCookieName, "")
-                .httpOnly(true)
-                .secure(refreshCookieSecure)
-                .sameSite("Lax")
-                .path("/auth")
-                .maxAge(0)
-                .build();
-        response.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
-    }
-
-    private String readRefreshCookie(HttpServletRequest http) {
-        Cookie[] cookies = http.getCookies();
-        if (cookies == null) return null;
-        for (Cookie c : cookies) {
-            if (refreshCookieName.equals(c.getName())) return c.getValue();
-        }
-        return null;
     }
 
     private String clientIp(HttpServletRequest http) {
