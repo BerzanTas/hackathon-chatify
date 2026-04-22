@@ -146,7 +146,8 @@ public class AttachmentService {
         return ResponseEntity.ok()
                 .contentType(contentType)
                 .contentLength(attachment.getSizeBytes())
-                .header(HttpHeaders.CONTENT_DISPOSITION, disposition(attachment.getOriginalFilename()))
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        disposition(attachment.getOriginalFilename(), attachment.getMimeType()))
                 .header(HttpHeaders.CACHE_CONTROL, "private, max-age=0, must-revalidate")
                 .body(new FileSystemResource(file));
     }
@@ -222,10 +223,17 @@ public class AttachmentService {
         return trimmed;
     }
 
-    static String disposition(String originalFilename) {
+    static String disposition(String originalFilename, String mimeType) {
         String encoded = URLEncoder.encode(originalFilename, StandardCharsets.UTF_8)
                 .replace("+", "%20");
-        return "attachment; filename*=UTF-8''" + encoded;
+        String mode = isBrowserViewable(mimeType) ? "inline" : "attachment";
+        return mode + "; filename*=UTF-8''" + encoded;
+    }
+
+    private static boolean isBrowserViewable(String mimeType) {
+        if (mimeType == null) return false;
+        String m = mimeType.toLowerCase();
+        return m.startsWith("image/") || m.equals("application/pdf");
     }
 
     private static String humanMegabytes(long bytes) {
