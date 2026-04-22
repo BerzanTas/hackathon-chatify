@@ -123,8 +123,20 @@ app:
     max-file-bytes: 20971520
   presence:
     online-threshold: PT60S
-    tab-ttl: PT90S
-    aggregator-interval: PT5S
+    # PT5M: the tab hash must outlast browser setInterval throttling. Chrome
+    # throttles a backgrounded tab's timers to ~1/min, so with a 20 s nominal
+    # heartbeat interval a tight TTL (~PT90S) expires before the next throttled
+    # beat lands — which flips the user to OFFLINE for every observer even
+    # though the tab is still open (violating §2.2.3 / §5). Five minutes leaves
+    # ~5x margin for even heavily throttled tabs. OFFLINE remains driven by
+    # explicit SessionDisconnectEvent + disconnect-grace, not by this TTL.
+    tab-ttl: PT5M
+    # PT1S: the aggregator now only drives decay (ONLINE->AFK->OFFLINE in the
+    # absence of heartbeats). ONLINE pickups are pushed synchronously by the
+    # heartbeat handler. A 1 s tick keeps decay transitions inside the §3.2
+    # <2 s latency budget.
+    aggregator-interval: PT1S
+    disconnect-grace: PT3S
   rate-limit:
     enabled: ${APP_RATE_LIMIT_ENABLED:true}
     auth-ip-capacity: 20

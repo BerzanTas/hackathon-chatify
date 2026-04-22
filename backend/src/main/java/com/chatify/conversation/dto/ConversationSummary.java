@@ -10,6 +10,7 @@ public record ConversationSummary(
         UUID id,
         ConversationType type,
         String displayName,
+        UUID otherUserId,
         ParticipantRole myRole,
         long unreadCount,
         MessagePreview lastMessage

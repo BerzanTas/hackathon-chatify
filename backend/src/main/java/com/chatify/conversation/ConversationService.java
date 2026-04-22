@@ -249,7 +249,8 @@ public class ConversationService {
         ConversationSummary.MessagePreview preview = messageService.latestMessage(conv.getId())
                 .map(m -> previewOf(m, users))
                 .orElse(null);
-        return new ConversationSummary(conv.getId(), conv.getType(), displayName, p.getRole(), unread, preview);
+        UUID otherUserId = conv.getType() == ConversationType.PERSONAL ? otherId : null;
+        return new ConversationSummary(conv.getId(), conv.getType(), displayName, otherUserId, p.getRole(), unread, preview);
     }
 
     private ConversationSummary.MessagePreview previewOf(Message m, Map<UUID, User> knownUsers) {

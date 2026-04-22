@@ -10,18 +10,21 @@ import org.springframework.web.socket.messaging.SessionDisconnectEvent;
 import java.security.Principal;
 
 /**
- * Drops the tab entry from Redis when a STOMP session ends so the aggregator
- * can flip the user to OFFLINE on its next tick (or AFK if other tabs remain).
+ * Schedules (rather than immediately performs) the tab-entry removal from
+ * Redis when a STOMP session ends. This gives transient WS disconnects a
+ * grace window to reconnect — see {@link PresenceDisconnectScheduler}. After
+ * the grace expires, the aggregator's next tick flips the user to AFK or
+ * OFFLINE as appropriate.
  */
 @Component
 public class PresenceDisconnectListener {
 
     private static final Logger log = LoggerFactory.getLogger(PresenceDisconnectListener.class);
 
-    private final PresenceStore store;
+    private final PresenceDisconnectScheduler scheduler;
 
-    public PresenceDisconnectListener(PresenceStore store) {
-        this.store = store;
+    public PresenceDisconnectListener(PresenceDisconnectScheduler scheduler) {
+        this.scheduler = scheduler;
     }
 
     @EventListener
@@ -31,9 +34,9 @@ public class PresenceDisconnectListener {
         String sessionId = event.getSessionId();
         if (sessionId == null) return;
         try {
-            store.removeTab(principal.userId(), sessionId);
+            scheduler.scheduleRemoval(principal.userId(), sessionId);
         } catch (Exception ex) {
-            log.warn("Disconnect cleanup failed for {}: {}", principal.username(), ex.getMessage());
+            log.warn("Disconnect schedule failed for {}: {}", principal.username(), ex.getMessage());
         }
     }
 }

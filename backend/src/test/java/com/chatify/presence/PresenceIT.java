@@ -17,6 +17,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.messaging.converter.MappingJackson2MessageConverter;
 import org.springframework.messaging.simp.stomp.StompFrameHandler;
@@ -37,6 +38,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.lang.reflect.Type;
+import java.time.Instant;
 import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
@@ -72,6 +74,7 @@ class PresenceIT {
     @LocalServerPort int port;
     @Autowired ObjectMapper json;
     @Autowired PresenceAggregator aggregator;
+    @Autowired StringRedisTemplate redisTemplate;
 
     @Test
     void heartbeatMakesObserverSeeOnlineThenOfflineOnDisconnect() throws Exception {
@@ -106,9 +109,17 @@ class PresenceIT {
         assertThat(online.state()).isEqualTo(PresenceState.ONLINE);
         assertThat(online.username()).isEqualTo("presAlice");
 
-        // Alice disconnects → dirty set gets the user, aggregator flips state to OFFLINE
+        // Alice disconnects → tab removal is scheduled after the grace window.
+        // Ticking before the grace expires must NOT flip state (tests the
+        // flicker-suppression added in M6.1).
         aliceSession.disconnect();
         waitShort();
+        aggregator.drainAndPublish();
+        PresenceEvent premature = bobInbox.poll(1, TimeUnit.SECONDS);
+        assertThat(premature).isNull();
+
+        // After the grace expires the tab is gone → next tick flips to OFFLINE.
+        Thread.sleep(4_000);
         aggregator.drainAndPublish();
 
         PresenceEvent offline = bobInbox.poll(5, TimeUnit.SECONDS);
@@ -119,13 +130,14 @@ class PresenceIT {
     }
 
     @Test
-    void noObserversNoBroadcast() throws Exception {
+    void soloUserReceivesOwnOnlineEventOnFirstHeartbeat() throws Exception {
+        // Regression: previously the broadcaster short-circuited when no
+        // *other* observers existed, which broke self-observation for a user
+        // subscribed to their own presence topic.
         stubMail();
         RestTemplate http = new RestTemplate();
         String base = "http://localhost:" + port;
 
-        // Solo user with no shared conversations — no observers, so the
-        // broadcaster short-circuits and nothing lands on the topic.
         String carol = registerAndToken(http, base, "presCarol", "prescarol@p.l");
         UUID carolId = userId(carol);
 
@@ -139,10 +151,259 @@ class PresenceIT {
         waitShort();
         aggregator.drainAndPublish();
 
-        PresenceEvent received = inbox.poll(1, TimeUnit.SECONDS);
-        assertThat(received).isNull();
+        PresenceEvent received = inbox.poll(5, TimeUnit.SECONDS);
+        assertThat(received).isNotNull();
+        assertThat(received.state()).isEqualTo(PresenceState.ONLINE);
+        assertThat(received.username()).isEqualTo("presCarol");
 
         try { carolSession.disconnect(); } catch (Exception ignored) {}
+    }
+
+    @Test
+    void heartbeatBroadcastsOnlineWithoutWaitingForAggregatorTick() throws Exception {
+        // Push-on-heartbeat path: the STOMP heartbeat handler calls
+        // evaluateAndBroadcast synchronously so observers flip to ONLINE
+        // within the §3.2 <2 s latency budget without a manual drain. This
+        // differs from heartbeatMakesObserverSeeOnlineThenOfflineOnDisconnect
+        // which force-ticks for deterministic timing.
+        stubMail();
+        RestTemplate http = new RestTemplate();
+        String base = "http://localhost:" + port;
+
+        String eve = registerAndToken(http, base, "presEve", "preseve@p.l");
+        String frank = registerAndToken(http, base, "presFrank", "presfrank@p.l");
+        UUID eveId = userId(eve);
+
+        RoomResponse room = createRoom(http, base, eve, "presroom" + suffix(), RoomVisibility.PUBLIC);
+        joinRoom(http, base, frank, room.id());
+
+        WebSocketStompClient client = buildClient();
+
+        BlockingQueue<PresenceEvent> frankInbox = new LinkedBlockingQueue<>();
+        StompSession frankSession = connect(client, port, frank);
+        frankSession.subscribe("/topic/presence." + eveId, frameHandler(frankInbox));
+
+        StompSession eveSession = connect(client, port, eve);
+        eveSession.send("/app/presence.heartbeat", null);
+
+        // Must arrive within 2 s — no aggregator.drainAndPublish() here.
+        PresenceEvent online = frankInbox.poll(2, TimeUnit.SECONDS);
+        assertThat(online).isNotNull();
+        assertThat(online.state()).isEqualTo(PresenceState.ONLINE);
+        assertThat(online.username()).isEqualTo("presEve");
+
+        try { eveSession.disconnect(); } catch (Exception ignored) {}
+        try { frankSession.disconnect(); } catch (Exception ignored) {}
+    }
+
+    @Test
+    void pageRefreshFromNewSessionRebroadcastsCurrentState() throws Exception {
+        // Regression: on refresh, the old STOMP session's tab entry remains in
+        // the hash for the disconnect-grace window (~3 s) so a naive
+        // `HLEN == 0` check does NOT treat the new session's first heartbeat
+        // as a 0→1 transition. That left `presence:state:{id}` at the pre-
+        // refresh ONLINE and the dedupe in evaluateAndBroadcast suppressed the
+        // broadcast — so the freshly-mounted frontend (empty presenceStore)
+        // never received an event and every dot rendered OFFLINE. The Lua
+        // script now keys the state-cache DEL on a per-session HEXISTS so any
+        // brand-new sessionId forces a broadcast.
+        stubMail();
+        RestTemplate http = new RestTemplate();
+        String base = "http://localhost:" + port;
+
+        String refreshUser = registerAndToken(http, base, "presRefresh", "presrefresh@p.l");
+        String mallory = registerAndToken(http, base, "presMallory", "presmallory@p.l");
+        UUID refreshId = userId(refreshUser);
+
+        RoomResponse room = createRoom(http, base, refreshUser, "presroom" + suffix(), RoomVisibility.PUBLIC);
+        joinRoom(http, base, mallory, room.id());
+
+        WebSocketStompClient client = buildClient();
+
+        BlockingQueue<PresenceEvent> malloryInbox = new LinkedBlockingQueue<>();
+        StompSession mallorySession = connect(client, port, mallory);
+        mallorySession.subscribe("/topic/presence." + refreshId, frameHandler(malloryInbox));
+
+        // First session: user goes ONLINE.
+        StompSession sessionA = connect(client, port, refreshUser);
+        sessionA.send("/app/presence.heartbeat", null);
+
+        PresenceEvent first = malloryInbox.poll(2, TimeUnit.SECONDS);
+        assertThat(first).isNotNull();
+        assertThat(first.state()).isEqualTo(PresenceState.ONLINE);
+
+        // Second session (simulates a page refresh): the old session is still
+        // in the hash because its grace-window removal hasn't fired. The
+        // new-session heartbeat must re-broadcast ONLINE so a refreshed
+        // observer with an empty store can re-seed.
+        StompSession sessionB = connect(client, port, refreshUser);
+        sessionB.send("/app/presence.heartbeat", null);
+
+        PresenceEvent second = malloryInbox.poll(2, TimeUnit.SECONDS);
+        assertThat(second).isNotNull();
+        assertThat(second.state()).isEqualTo(PresenceState.ONLINE);
+
+        try { sessionA.disconnect(); } catch (Exception ignored) {}
+        try { sessionB.disconnect(); } catch (Exception ignored) {}
+        try { mallorySession.disconnect(); } catch (Exception ignored) {}
+    }
+
+    @Test
+    void idleUserAppearsAsAfkToObservers() throws Exception {
+        // §2.2.2 "a user is considered AFK if they have not interacted with
+        // any of their open browser tabs for more than 1 minute". The frontend
+        // keeps beating after the user goes idle — beats with {"active":false}
+        // prove the tab is alive (so we don't go OFFLINE, §2.2.3 / §5) but do
+        // not refresh the per-tab activeAt. The backend must flip ONLINE → AFK
+        // on the next tick without any WS disconnect.
+        stubMail();
+        RestTemplate http = new RestTemplate();
+        String base = "http://localhost:" + port;
+
+        String sender = registerAndToken(http, base, "presIdle", "presidle@p.l");
+        String watcher = registerAndToken(http, base, "presWatcher", "preswatcher@p.l");
+        UUID senderId = userId(sender);
+
+        RoomResponse room = createRoom(http, base, sender, "presroom" + suffix(), RoomVisibility.PUBLIC);
+        joinRoom(http, base, watcher, room.id());
+
+        WebSocketStompClient client = buildClient();
+
+        BlockingQueue<PresenceEvent> watcherInbox = new LinkedBlockingQueue<>();
+        StompSession watcherSession = connect(client, port, watcher);
+        watcherSession.subscribe("/topic/presence." + senderId, frameHandler(watcherInbox));
+
+        StompSession senderSession = connect(client, port, sender);
+
+        // First beat: active → ONLINE.
+        senderSession.send("/app/presence.heartbeat", activePayload(true));
+        PresenceEvent first = watcherInbox.poll(2, TimeUnit.SECONDS);
+        assertThat(first).isNotNull();
+        assertThat(first.state()).isEqualTo(PresenceState.ONLINE);
+
+        // Rewrite the tab's activeAt to something past the 60 s threshold so
+        // the next active=false beat (which preserves prior activeAt) leaves
+        // activeAt stale. We could wait 61 real seconds, but that's exactly
+        // the kind of flake this helper sidesteps deterministically.
+        backdateTabActiveAt(senderId, 120);
+
+        // Second beat: inactive → preserves the (now stale) activeAt → AFK.
+        senderSession.send("/app/presence.heartbeat", activePayload(false));
+
+        PresenceEvent second = watcherInbox.poll(3, TimeUnit.SECONDS);
+        assertThat(second).isNotNull();
+        assertThat(second.state()).isEqualTo(PresenceState.AFK);
+
+        try { senderSession.disconnect(); } catch (Exception ignored) {}
+        try { watcherSession.disconnect(); } catch (Exception ignored) {}
+    }
+
+    @Test
+    void idleUserStaysAfkNotOfflineWhileTabIsOpen() throws Exception {
+        // §5 "a user is considered offline only when they have no open browser
+        // tabs with the application". The old code let idle heartbeats stop
+        // entirely, so the Redis hash TTL'd out and the user flipped OFFLINE.
+        // Under the new semantics beats continue while idle and the state must
+        // stay at AFK indefinitely (we check across two aggregator ticks).
+        stubMail();
+        RestTemplate http = new RestTemplate();
+        String base = "http://localhost:" + port;
+
+        String idler = registerAndToken(http, base, "presIdler", "presidler@p.l");
+        String peer = registerAndToken(http, base, "presPeer", "prespeer@p.l");
+        UUID idlerId = userId(idler);
+
+        RoomResponse room = createRoom(http, base, idler, "presroom" + suffix(), RoomVisibility.PUBLIC);
+        joinRoom(http, base, peer, room.id());
+
+        WebSocketStompClient client = buildClient();
+
+        BlockingQueue<PresenceEvent> peerInbox = new LinkedBlockingQueue<>();
+        StompSession peerSession = connect(client, port, peer);
+        peerSession.subscribe("/topic/presence." + idlerId, frameHandler(peerInbox));
+
+        StompSession idlerSession = connect(client, port, idler);
+        idlerSession.send("/app/presence.heartbeat", activePayload(true));
+        assertThat(peerInbox.poll(2, TimeUnit.SECONDS)).isNotNull(); // ONLINE
+
+        backdateTabActiveAt(idlerId, 120);
+        idlerSession.send("/app/presence.heartbeat", activePayload(false));
+
+        PresenceEvent afk = peerInbox.poll(3, TimeUnit.SECONDS);
+        assertThat(afk).isNotNull();
+        assertThat(afk.state()).isEqualTo(PresenceState.AFK);
+
+        // Drive a couple more idle beats across the next aggregator ticks and
+        // confirm we never see OFFLINE as long as the WS is alive.
+        idlerSession.send("/app/presence.heartbeat", activePayload(false));
+        waitShort();
+        aggregator.drainAndPublish();
+        idlerSession.send("/app/presence.heartbeat", activePayload(false));
+        waitShort();
+        aggregator.drainAndPublish();
+
+        PresenceEvent unexpected = peerInbox.poll(1, TimeUnit.SECONDS);
+        assertThat(unexpected).isNull(); // no state change → no further event
+
+        try { idlerSession.disconnect(); } catch (Exception ignored) {}
+        try { peerSession.disconnect(); } catch (Exception ignored) {}
+    }
+
+    /**
+     * Directly rewrites every tab entry in the user's presence hash so its
+     * {@code activeAt} is {@code secondsAgo} in the past while {@code beatAt}
+     * stays fresh. Cheap way to simulate "user went idle a minute ago" in the
+     * same run without real-time delays.
+     */
+    private void backdateTabActiveAt(UUID userId, long secondsAgo) {
+        String key = "presence:user:" + userId;
+        long now = Instant.now().getEpochSecond();
+        long active = now - secondsAgo;
+        var entries = redisTemplate.opsForHash().entries(key);
+        for (var e : entries.entrySet()) {
+            redisTemplate.opsForHash().put(key, e.getKey().toString(), now + ":" + active);
+        }
+    }
+
+    private java.util.Map<String, Object> activePayload(boolean active) {
+        // The test client's MappingJackson2MessageConverter will serialize the
+        // Map to JSON bytes; sending a raw byte[] would be base64-encoded by
+        // Jackson and break server-side parsing.
+        return java.util.Map.of("active", active);
+    }
+
+    @Test
+    void staleLastPublishedStateDoesNotSuppressFreshLoginBroadcast() throws Exception {
+        // Regression: if a prior session crashed abruptly, the
+        // `presence:state:{userId}` key could linger on ONLINE while the tabs
+        // hash had already TTL'd. On next login the aggregator would derive
+        // ONLINE, see last-published==ONLINE, and skip the broadcast — so the
+        // UI, hydrated from the pre-heartbeat snapshot of OFFLINE, stayed
+        // stuck. recordHeartbeat now clears the stale state key on the 0→1
+        // tab transition so the next tick is guaranteed to broadcast.
+        stubMail();
+        RestTemplate http = new RestTemplate();
+        String base = "http://localhost:" + port;
+
+        String dave = registerAndToken(http, base, "presDave", "presdave@p.l");
+        UUID daveId = userId(dave);
+
+        redisTemplate.opsForValue().set("presence:state:" + daveId, PresenceState.ONLINE.name());
+
+        WebSocketStompClient client = buildClient();
+        StompSession daveSession = connect(client, port, dave);
+        BlockingQueue<PresenceEvent> inbox = new LinkedBlockingQueue<>();
+        daveSession.subscribe("/topic/presence." + daveId, frameHandler(inbox));
+
+        daveSession.send("/app/presence.heartbeat", null);
+        waitShort();
+        aggregator.drainAndPublish();
+
+        PresenceEvent received = inbox.poll(5, TimeUnit.SECONDS);
+        assertThat(received).isNotNull();
+        assertThat(received.state()).isEqualTo(PresenceState.ONLINE);
+
+        try { daveSession.disconnect(); } catch (Exception ignored) {}
     }
 
     // -------- helpers --------
