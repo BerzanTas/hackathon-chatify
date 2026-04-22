@@ -28,9 +28,22 @@ public interface RoomRepository extends JpaRepository<Room, UUID> {
             )
             FROM Room r
             WHERE r.visibility = com.chatify.room.RoomVisibility.PUBLIC
-              AND (:q IS NULL OR r.name LIKE CONCAT('%', :q, '%')
-                                OR LOWER(COALESCE(r.description, '')) LIKE LOWER(CONCAT('%', :q, '%')))
             ORDER BY r.name ASC
             """)
-    List<RoomCatalogEntry> findPublicCatalog(@Param("q") String q, Pageable pageable);
+    List<RoomCatalogEntry> findPublicCatalog(Pageable pageable);
+
+    @Query("""
+            SELECT new com.chatify.room.dto.RoomCatalogEntry(
+                r.conversationId,
+                r.name,
+                r.description,
+                (SELECT COUNT(p) FROM ConversationParticipant p WHERE p.id.conversationId = r.conversationId)
+            )
+            FROM Room r
+            WHERE r.visibility = com.chatify.room.RoomVisibility.PUBLIC
+              AND (LOWER(CAST(r.name AS string)) LIKE LOWER(CONCAT('%', :q, '%'))
+                   OR LOWER(COALESCE(r.description, '')) LIKE LOWER(CONCAT('%', :q, '%')))
+            ORDER BY r.name ASC
+            """)
+    List<RoomCatalogEntry> searchPublicCatalog(@Param("q") String q, Pageable pageable);
 }

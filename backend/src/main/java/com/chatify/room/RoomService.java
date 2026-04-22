@@ -51,19 +51,25 @@ public class RoomService {
     private final RoomBanRepository banRepository;
     private final RoomInvitationRepository invitationRepository;
     private final UserRepository userRepository;
+    private final com.chatify.attachment.repository.AttachmentRepository attachmentRepository;
+    private final org.springframework.context.ApplicationEventPublisher events;
 
     public RoomService(RoomRepository roomRepository,
                        ConversationRepository conversationRepository,
                        ConversationParticipantRepository participantRepository,
                        RoomBanRepository banRepository,
                        RoomInvitationRepository invitationRepository,
-                       UserRepository userRepository) {
+                       UserRepository userRepository,
+                       com.chatify.attachment.repository.AttachmentRepository attachmentRepository,
+                       org.springframework.context.ApplicationEventPublisher events) {
         this.roomRepository = roomRepository;
         this.conversationRepository = conversationRepository;
         this.participantRepository = participantRepository;
         this.banRepository = banRepository;
         this.invitationRepository = invitationRepository;
         this.userRepository = userRepository;
+        this.attachmentRepository = attachmentRepository;
+        this.events = events;
     }
 
     // -------- Rooms --------
@@ -135,15 +141,20 @@ public class RoomService {
         if (me_.getRole() != ParticipantRole.OWNER) {
             throw AppException.forbidden("NOT_OWNER", "Only the owner can delete the room");
         }
-        // Delete the conversation; rooms, participants, bans, invitations cascade.
+        // Capture attachment paths before the cascade deletes the rows (§2.4.6).
+        List<String> storedPaths = attachmentRepository.findStoredPathsByConversationId(roomId);
+        // Delete the conversation; rooms, participants, messages, attachments, bans, invitations cascade.
         conversationRepository.deleteById(roomId);
+        events.publishEvent(new RoomDeletedEvent(storedPaths));
     }
 
     @Transactional(readOnly = true)
     public List<RoomCatalogEntry> publicCatalog(String query, int page, int size) {
         Pageable pageable = PageRequest.of(Math.max(page, 0), clampSize(size));
         String q = query == null || query.isBlank() ? null : query.trim();
-        return roomRepository.findPublicCatalog(q, pageable);
+        return q == null
+                ? roomRepository.findPublicCatalog(pageable)
+                : roomRepository.searchPublicCatalog(q, pageable);
     }
 
     @Transactional(readOnly = true)
