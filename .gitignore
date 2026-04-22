@@ -1,6 +1,9 @@
 # --- Secrets / environment ---
-# Keep real secrets out of git. Copy .env.example → .env before first run.
-.env
+# .env is intentionally tracked: §7 requires `git pull && docker compose up`
+# to work from a fresh clone, which needs a usable .env shipped alongside
+# the code. Rotate the dev secrets before using the compose stack in any
+# internet-reachable environment. Real deployments should inject secrets
+# via the orchestrator, not commit them here.
 .env.local
 .env.*.local
 
